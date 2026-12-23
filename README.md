@@ -1,0 +1,33 @@
+# Teclast P30 Mainline Linux — full kernel source fork
+
+Complete Linux 7.1.0-rc1 kernel source based on `ums9230-mainline`, with the Teclast P30 (P5Y6 / Unisoc UMS9230 / T606) board support applied.
+
+- Base tree: `ums9230-mainline` Linux 7.1.0-rc1 (Codeberg `ums9230-mainline/linux`, branch `ums9230`)
+- History: 1 snapshot commit + 61 P30 patch commits (same as the `linux` patch-series repository)
+- Final source tree: identical to the verified build tree (`Image` from `p30-kernel-artifacts` was built from it)
+
+## Quick start
+
+Requirements: `gcc-aarch64-linux-gnu` (or clang), `make`, `bison`, `flex`, `bc`, `libssl-dev`, `libelf-dev`, `libfdt-dev`, `dtc`, `cpio`.
+
+```bash
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+make O=../build-p30 defconfig
+scripts/kconfig/merge_config.sh -m -O ../build-p30 ../build-p30/.config arch/arm64/configs/p30.config
+make O=../build-p30 olddefconfig
+make O=../build-p30 -j"$(nproc)" Image
+make O=../build-p30 sprd/ums9230-teclast-p30.dtb
+```
+
+The board DTS is `arch/arm64/boot/dts/sprd/ums9230-teclast-p30.dts`; the hand-off header `arch/arm64/kernel/p30_board_dtb.h` is generated during build and is not committed. The built-in initramfs source is set by `p30.config`; supply a P30 initramfs or point `CONFIG_INITRAMFS_SOURCE` at your own cpio for a different userland.
+
+## Repository layout
+
+- `patches/` in the sibling `linux` repository contains the same 61 patches with `PATCHES.md` and `base.rev`
+- Board support files: DTS, `arch/arm64/configs/p30.config`, build hooks, drivers (display/P5Y6, VSP IP20, Trusts, Wi-Fi SC23xx, audio, charger, camera, etc.)
+
+Flash only `boot_b` (`boot_a`, `vbmeta*`, `super` and firmware partitions must never be written). See the `p30-mainline` repository for flashing and device-layer recipes.
+
+## License
+
+GPL-2.0 WITH Linux-syscall-note; see `COPYING` and `LICENSES/`. Individual files keep their upstream SPDX notices.
