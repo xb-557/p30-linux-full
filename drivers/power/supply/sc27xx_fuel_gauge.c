@@ -45,6 +45,8 @@
 #define SC27XX_FGU_USER_AREA_SET	0xa0
 #define SC27XX_FGU_USER_AREA_CLEAR	0xa4
 #define SC27XX_FGU_USER_AREA_STATUS	0xa8
+/* P30 stock FGU stores normal-temperature SOC in a second user area. */
+#define P30_FGU_NORMAL_OFFSET		0x20
 #define SC27XX_FGU_VOLTAGE_BUF		0xd0
 #define SC27XX_FGU_CURRENT_BUF		0xf0
 
@@ -136,6 +138,7 @@ static void sc27xx_fgu_capacity_calibration(struct sc27xx_fgu_data *data,
 					    int cap, bool int_mode);
 static void sc27xx_fgu_adjust_cap(struct sc27xx_fgu_data *data, int cap);
 static int sc27xx_fgu_get_temp(struct sc27xx_fgu_data *data, int *temp);
+static int sc27xx_fgu_get_vbat_ocv(struct sc27xx_fgu_data *data, int *val);
 
 static const char * const sc27xx_charger_supply_name[] = {
 	"sc2731_charger",
@@ -231,12 +234,13 @@ static int sc27xx_fgu_save_boot_mode(struct sc27xx_fgu_data *data,
 				  SC27XX_FGU_MODE_AREA_MASK, 0);
 }
 
-static int sc27xx_fgu_save_last_cap(struct sc27xx_fgu_data *data, int cap)
+static int sc27xx_fgu_save_area(struct sc27xx_fgu_data *data, int cap,
+				unsigned int offset)
 {
 	int ret;
 
 	ret = regmap_update_bits(data->regmap,
-				 data->base + SC27XX_FGU_USER_AREA_CLEAR,
+				 data->base + offset + SC27XX_FGU_USER_AREA_CLEAR,
 				 SC27XX_FGU_CAP_AREA_MASK,
 				 SC27XX_FGU_CAP_AREA_MASK);
 	if (ret)
@@ -251,7 +255,7 @@ static int sc27xx_fgu_save_last_cap(struct sc27xx_fgu_data *data, int cap)
 	udelay(200);
 
 	ret = regmap_update_bits(data->regmap,
-				 data->base + SC27XX_FGU_USER_AREA_SET,
+				 data->base + offset + SC27XX_FGU_USER_AREA_SET,
 				 SC27XX_FGU_CAP_AREA_MASK, cap);
 	if (ret)
 		return ret;
@@ -270,8 +274,28 @@ static int sc27xx_fgu_save_last_cap(struct sc27xx_fgu_data *data, int cap)
 	 * area data.
 	 */
 	return regmap_update_bits(data->regmap,
-				  data->base + SC27XX_FGU_USER_AREA_CLEAR,
+				  data->base + offset + SC27XX_FGU_USER_AREA_CLEAR,
 				  SC27XX_FGU_CAP_AREA_MASK, 0);
+}
+
+static int sc27xx_fgu_save_last_cap(struct sc27xx_fgu_data *data, int cap)
+{
+	return sc27xx_fgu_save_area(data, cap, 0);
+}
+
+static void p30_fgu_read_normal_cap(struct sc27xx_fgu_data *data, int *cap)
+{
+	unsigned int reg, percent, tenth;
+
+	if (regmap_read(data->regmap, data->base + P30_FGU_NORMAL_OFFSET +
+			SC27XX_FGU_USER_AREA_STATUS, &reg))
+		return;
+
+	/* Same packed decimal format as the stock UI area. */
+	percent = reg & SC27XX_FGU_CAP_INTEGER_MASK;
+	tenth = (reg >> 8) & 0xf;
+	if (tenth <= 9 && percent * 10 + tenth <= 1000)
+		*cap = percent + (tenth >= 5);
 }
 
 static int sc27xx_fgu_read_last_cap(struct sc27xx_fgu_data *data, int *cap)
@@ -321,6 +345,21 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 
 	volt = sc27xx_fgu_adc_to_voltage(data, volt);
 	ocv = volt * 1000 - oci * data->internal_resist;
+	/*
+	 * P30 keeps the first power-on sample across warm resets. It can
+	 * predate an entire Android charge cycle. Use the live compensated
+	 * voltage for the sanity check when the ADC is already reporting.
+	 */
+	if (!is_first_poweron && of_machine_is_compatible("teclast,p30")) {
+		int live;
+
+		if (!sc27xx_fgu_get_vbat_ocv(data, &live) &&
+		    live >= 2500000 && live <= 4600000) {
+			dev_info(data->dev, "warm boot OCV: latched %d, live %d uV\n",
+				 ocv, live);
+			ocv = live;
+		}
+	}
 	data->boot_volt = ocv;
 
 	/*
@@ -339,6 +378,9 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 		ret = sc27xx_fgu_read_last_cap(data, cap);
 		if (ret)
 			return ret;
+
+		if (of_machine_is_compatible("teclast,p30"))
+			p30_fgu_read_normal_cap(data, cap);
 
 		/*
 		 * Limit the saved capacity to a reasonable range based on
@@ -1437,8 +1479,31 @@ static const struct of_device_id sc27xx_fgu_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, sc27xx_fgu_of_match);
 
+static void sc27xx_fgu_shutdown(struct platform_device *pdev)
+{
+	struct sc27xx_fgu_data *data = platform_get_drvdata(pdev);
+	int ret, cap;
+
+	if (!of_machine_is_compatible("teclast,p30"))
+		return;
+
+	/* Mainline reports one integer SOC. Hand it to both stock readers. */
+	mutex_lock(&data->lock);
+	ret = sc27xx_fgu_get_capacity(data, &cap);
+	if (!ret) {
+		cap = clamp(cap, 0, 100);
+		ret = sc27xx_fgu_save_last_cap(data, cap);
+		if (!ret)
+			ret = sc27xx_fgu_save_area(data, cap, P30_FGU_NORMAL_OFFSET);
+	}
+	mutex_unlock(&data->lock);
+	if (ret)
+		dev_warn(&pdev->dev, "SOC handoff failed: %d\n", ret);
+}
+
 static struct platform_driver sc27xx_fgu_driver = {
 	.probe = sc27xx_fgu_probe,
+	.shutdown = sc27xx_fgu_shutdown,
 	.driver = {
 		.name = "sc27xx-fgu",
 		.of_match_table = sc27xx_fgu_of_match,

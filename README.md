@@ -3,8 +3,7 @@
 Complete Linux 7.1.0-rc1 kernel source based on `ums9230-mainline`, with the Teclast P30 (P5Y6 / Unisoc UMS9230 / T606) board support applied.
 
 - Base tree: `ums9230-mainline` Linux 7.1.0-rc1 (Codeberg `ums9230-mainline/linux`, branch `ums9230`)
-- History: one squashed commit (base tree + 61 P30 patches); the per-patch commits are in the `p30-linux-build` repository
-- Final source tree: identical to the verified build tree (the prebuilt `Image` in the `release/` folder was built from it)
+- Includes 63 P30 patches through reference build `ff2eb4add`. Patches 62 and 63 work together to preserve battery state across warm boots.
 
 ## Quick start
 
@@ -12,18 +11,21 @@ Requirements: `gcc-aarch64-linux-gnu` (or clang), `make`, `bison`, `flex`, `bc`,
 
 ```bash
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+mkdir -p ../build-p30
 make O=../build-p30 defconfig
 scripts/kconfig/merge_config.sh -m -O ../build-p30 ../build-p30/.config arch/arm64/configs/p30.config
 make O=../build-p30 olddefconfig
-make O=../build-p30 -j"$(nproc)" Image
 make O=../build-p30 sprd/ums9230-teclast-p30.dtb
+# Generate the board handoff header with the p30-mainline build helper first.
+test -s arch/arm64/kernel/p30_board_dtb.h || exit 1
+make O=../build-p30 -j"$(nproc)" Image
 ```
 
 The board DTS is `arch/arm64/boot/dts/sprd/ums9230-teclast-p30.dts`; the hand-off header `arch/arm64/kernel/p30_board_dtb.h` is generated during build and is not committed. The built-in initramfs source is set by `p30.config`; supply a P30 initramfs or point `CONFIG_INITRAMFS_SOURCE` at your own cpio for a different userland.
 
 ## Repository layout
 
-- `patches/` in the sibling `p30-linux-build` repository contains the same 61 patches with `PATCHES.md` and `base.rev`
+- `patches/` in the sibling `p30-linux-build` repository contains the same 63 patches with `PATCHES.md` and `base.rev`
 - Board support files: DTS, `arch/arm64/configs/p30.config`, build hooks, drivers (display/P5Y6, VSP IP20, Trusts, Wi-Fi SC23xx, audio, charger, camera, etc.)
 
 Flash only `boot_b` (`boot_a`, `vbmeta*`, `super` and firmware partitions must never be written). See the `p30-mainline` repository for flashing and device-layer recipes.
