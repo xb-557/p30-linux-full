@@ -13,6 +13,7 @@
 #include <linux/platform_device.h>
 
 #include <drm/clients/drm_client_setup.h>
+#include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fbdev_dma.h>
@@ -31,8 +32,33 @@
 #define DRIVER_MAJOR	1
 #define DRIVER_MINOR	0
 
+/*
+ * sprd_crtc_atomic_flush() signals flip_done on register update. The
+ * RPM helper then signals hw_done before waiting for one more vblank.
+ * A following DPMS off can therefore stop the DPU while that wait is
+ * still pending. Drain the previous commit before stopping scanout,
+ * without serializing ordinary page flips or masking vblank timeouts.
+ */
+static void sprd_atomic_commit_tail(struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *old, *new;
+	struct drm_crtc *crtc;
+	int i;
+
+	for_each_oldnew_crtc_in_state(state, crtc, old, new, i) {
+		if (!old->active || !old->commit || !drm_atomic_crtc_needs_modeset(new))
+			continue;
+
+		if (!wait_for_completion_timeout(&old->commit->cleanup_done, 2 * HZ))
+			drm_err(state->dev, "Timed out draining %s before modeset\n",
+				crtc->name);
+	}
+
+	drm_atomic_helper_commit_tail_rpm(state);
+}
+
 static const struct drm_mode_config_helper_funcs sprd_drm_mode_config_helper = {
-	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+	.atomic_commit_tail = sprd_atomic_commit_tail,
 };
 
 static const struct drm_mode_config_funcs sprd_drm_mode_config_funcs = {
