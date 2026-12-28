@@ -51,6 +51,7 @@ struct sc23xx_vif {
 	struct work_struct ip_notify_work;
 	__be32 ipv4_addr;
 	u8 ap_igtk;
+	bool p30_sta_2g;
 
 	enum sc23xx_connect_state state;
 	u8 bssid[ETH_ALEN];

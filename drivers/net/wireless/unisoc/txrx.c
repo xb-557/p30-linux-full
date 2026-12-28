@@ -19,6 +19,10 @@
  * increasing them is guaranteed to have the desired effect.
  */
 
+static unsigned int p30_ctrl_2g = 1;
+module_param(p30_ctrl_2g, uint, 0600);
+MODULE_PARM_DESC(p30_ctrl_2g, "P30 2.4 GHz STA ARP/DNS data path: 0 legacy, 1 adaptive, 2 force");
+
 static bool p30_no_agg;
 module_param(p30_no_agg, bool, 0600);
 MODULE_PARM_DESC(p30_no_agg, "Request unaggregated P30 station data for coexistence tests");
@@ -332,7 +336,8 @@ static u8 sc23xx_find_sta_lut_index(struct sc23xx_vif *vif, const u8 *dest,
 	return lut_idx;
 }
 
-static bool sc23xx_is_special_data(struct sk_buff *skb, u8 *tx_flags)
+static bool sc23xx_is_special_data(struct sk_buff *skb, u8 *tx_flags,
+				   bool use_data)
 {
 	struct ethhdr eh_buf, *eh;
 	u16 proto;
@@ -348,6 +353,9 @@ static bool sc23xx_is_special_data(struct sk_buff *skb, u8 *tx_flags)
 		*tx_flags = 0;
 		return true;
 	case ETH_P_ARP:
+		if (use_data)
+			return false;
+		fallthrough;
 	case 0x890d: /* TDLS */
 	case 0x88c7: /* RSN preauth */
 		*tx_flags = SC23XX_TX_NO_AGGREGATION;
@@ -368,7 +376,7 @@ static bool sc23xx_is_special_data(struct sk_buff *skb, u8 *tx_flags)
 		sport = ntohs(udph->source);
 		dport = ntohs(udph->dest);
 		if (sport == 67 || sport == 68 || dport == 67 || dport == 68 ||
-		    sport == 53 || dport == 53) {
+		    (!use_data && (sport == 53 || dport == 53))) {
 			*tx_flags = 0;
 			return true;
 		}
@@ -395,7 +403,7 @@ static bool sc23xx_is_special_data(struct sk_buff *skb, u8 *tx_flags)
 		sport = ntohs(udph->source);
 		dport = ntohs(udph->dest);
 		if (sport == 546 || sport == 547 || dport == 546 || dport == 547 ||
-		    sport == 53 || dport == 53) {
+		    (!use_data && (sport == 53 || dport == 53))) {
 			*tx_flags = 0;
 			return true;
 		}
@@ -415,8 +423,16 @@ bool sc23xx_tx_special_data(struct sc23xx_vif *vif, struct sk_buff *skb)
 	size_t pad = sdev->use_dma ? sizeof(struct sc23xx_addr) : 0;
 	u16 eth_len;
 	u8 tx_flags = 0, lut_idx;
+	bool use_data = false;
 
-	if (!sc23xx_is_special_data(skb, &tx_flags))
+	if (READ_ONCE(vif->p30_sta_2g) && vif->mode == SC23XX_MODE_STATION) {
+		unsigned long until = READ_ONCE(sdev->cmd_data_until[vif->idx]);
+		unsigned int mode = READ_ONCE(p30_ctrl_2g);
+
+		use_data = mode == 2 || (mode == 1 && until && time_before(jiffies, until));
+	}
+
+	if (!sc23xx_is_special_data(skb, &tx_flags, use_data))
 		return false;
 
 	if (skb_queue_len(&sdev->special_tx_q) >= 128 || skb->len > 1600)

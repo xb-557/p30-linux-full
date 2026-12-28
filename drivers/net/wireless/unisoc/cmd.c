@@ -92,6 +92,10 @@ static int sc23xx_cmd_handle_error(struct sc23xx_dev *sdev,
 	case SC23XX_CMD_STATUS_LENGTH_ERROR:
 		err = "LENGTH_ERROR";
 		break;
+	case SC23XX_CMD_STATUS_ERROR:
+		err = "ERROR";
+		ret = -EREMOTEIO;
+		break;
 	case SC23XX_CMD_STATUS_OTHER_ERROR:
 		err = "OTHER_ERROR";
 		ret = -EREMOTEIO;
@@ -167,6 +171,16 @@ retry_dequeue:
 	}
 
 	if (rhdr->status < 0) {
+		u8 ctx = hdr->common.ctx_id;
+
+		/* Only an explicit refusal, never a timeout or mismatched reply.
+		 * Do not replay a packet that may have reached the air.
+		 */
+		if (hdr->cmd == CMD_TX_DATA && ctx < SC23XX_VIF_NUM &&
+		    rhdr->common.ctx_id == ctx &&
+		    rhdr->status == SC23XX_CMD_STATUS_ERROR)
+			WRITE_ONCE(sdev->cmd_data_until[ctx], (jiffies + 5 * HZ) ?: 1);
+
 		ret = sc23xx_cmd_handle_error(sdev, rhdr);
 		dev_kfree_skb(rskb);
 		goto out;
@@ -1175,6 +1189,10 @@ static void sc23xx_handle_connect(struct sc23xx_vif *vif, struct sk_buff *skb)
 		cfg80211_roamed(vif->wdev.netdev, &roam_info, GFP_KERNEL);
 	}
 
+	WRITE_ONCE(vif->sdev->cmd_data_until[vif->idx], 0);
+	WRITE_ONCE(vif->p30_sta_2g, vif->mode == SC23XX_MODE_STATION &&
+		   sc23xx_channel_is_2ghz(hdr->channel) &&
+		   of_machine_is_compatible("teclast,p30"));
 	WRITE_ONCE(vif->state, SC23XX_STATE_CONNECTED);
 	schedule_work(&vif->mc_work);
 }

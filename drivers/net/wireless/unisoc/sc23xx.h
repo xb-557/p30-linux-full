@@ -106,6 +106,7 @@ struct sc23xx_dev {
 	struct sk_buff_head rsp_q;
 	wait_queue_head_t rsp_wait;
 	struct workqueue_struct *evt_wq;
+	unsigned long cmd_data_until[SC23XX_VIF_NUM];
 	struct sk_buff_head special_tx_q;
 	struct work_struct special_tx_work;
 	struct notifier_block inetaddr_nb;
