@@ -79,6 +79,10 @@ static void isp_init_regs(struct sprd_isp *isp)
 {
 	u32 i, val;
 
+	/* Release the AXI stop request left by the last STREAMOFF. */
+	val = readl(isp->base + ISP_AXI_ITI2AXIM_CTRL);
+	writel(val & ~ISP_AXI_STOP, isp->base + ISP_AXI_ITI2AXIM_CTRL);
+
 	/* Set defaults */
 	writel(0x2476, isp->base + ISP_AXI_ARBITER_WQOS);
 	writel(0x0076, isp->base + ISP_AXI_ARBITER_RQOS);
@@ -583,16 +587,16 @@ static irqreturn_t isp_handle_irq(int irq, void *devdata)
 	for (; i < SPRD_ISP_NUM_CONTEXTS; i += 2) {
 		void __iomem *intc_base = isp->base + isp_intc_base_map[i];
 
+		/* Serialize IRQ acknowledgment with reset and restart. */
+		spin_lock(&isp->lock);
 		int_sts = readl(intc_base + ISP_INT_INT0);
 		writel(int_sts, intc_base + ISP_INT_CLR0);
 
 		dev_dbg(isp->dev, "ctx%d status %08x\n", i, int_sts);
 
-		if (int_sts & ISP_IRQ_ALL_DONE) {
-			spin_lock(&isp->lock);
+		if (int_sts & ISP_IRQ_ALL_DONE)
 			sprd_isp_process(isp, i);
-			spin_unlock(&isp->lock);
-		}
+		spin_unlock(&isp->lock);
 	}
 
 	return IRQ_HANDLED;

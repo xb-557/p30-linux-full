@@ -367,6 +367,7 @@ static int sprd_isp_start_streaming(struct vb2_queue *q, unsigned int count)
 	     node->index == SPRD_ISP_INPUT)) {
 		ret = sprd_isp_start(isp, node->ctx_id);
 		if (ret) {
+			ctx->streaming &= ~BIT(node->index);
 			spin_unlock_irqrestore(&isp->lock, flags);
 			goto err_pm_put;
 		}

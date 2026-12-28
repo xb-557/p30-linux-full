@@ -101,13 +101,17 @@ static int sc23xx_close(struct net_device *ndev)
 	cancel_delayed_work_sync(&vif->scan_timeout);
 	sc23xx_notify_scan_done(vif, true);
 	cancel_work_sync(&vif->mc_work);
+	mutex_lock(&vif->sdev->submit_lock);
 	ret = sc23xx_cmd_close(vif);
 	if (ret)
 		netdev_warn(ndev, "firmware close failed: %d\n", ret);
 
 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
-	if (atomic_dec_return(&vif->sdev->open_count) == 0)
+	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
+		vif->sdev->tx_generation++;
 		sc23xx_free_txrx_buffers(vif->sdev);
+	}
+	mutex_unlock(&vif->sdev->submit_lock);
 
 	return 0;
 }

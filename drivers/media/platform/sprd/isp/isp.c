@@ -54,6 +54,12 @@ static void sprd_isp_update_crop(struct sprd_isp *isp,
 		ctx->output.rect.left, ctx->output.rect.width);
 }
 
+static bool sprd_isp_paired(const struct sprd_isp_ctx *ctx)
+{
+	return (ctx->streaming & BIT(SPRD_ISP_INPUT)) &&
+	       (ctx->streaming & BIT(SPRD_ISP_OUTPUT));
+}
+
 void sprd_isp_schedule(struct sprd_isp *isp, int ctx_id)
 {
 	struct sprd_isp_ctx *ctx = &isp->context[ctx_id];
@@ -62,7 +68,7 @@ void sprd_isp_schedule(struct sprd_isp *isp, int ctx_id)
 
 	lockdep_assert_held(&isp->lock);
 
-	if (ctx->running)
+	if (ctx->running || !sprd_isp_paired(ctx))
 		return;
 
 	if (sprd_isp_get_addrs(&ctx->input, in_addr, in_pitch) &&
@@ -78,6 +84,15 @@ void sprd_isp_process(struct sprd_isp *isp, int ctx_id)
 	struct sprd_isp_ctx *ctx = &isp->context[ctx_id];
 
 	lockdep_assert_held(&isp->lock);
+
+	if (!ctx->running)
+		return;
+	if (!sprd_isp_paired(ctx)) {
+		ctx->running = false;
+		sprd_isp_video_cancel(&ctx->input);
+		sprd_isp_video_cancel(&ctx->output);
+		return;
+	}
 
 	ctx->slice_idx++;
 
@@ -123,6 +138,12 @@ int sprd_isp_start(struct sprd_isp *isp, int ctx_id)
 
 	lockdep_assert_held(&isp->lock);
 
+	/* STREAMON may precede the delayed runtime suspend after reset. */
+	if (isp->needs_init) {
+		isp->hw->init_regs(isp);
+		isp->needs_init = false;
+	}
+
 	ctx->sequence = 0;
 
 	ret = isp->hw->set_formats(isp, ctx_id);
@@ -155,17 +176,24 @@ void sprd_isp_try_stop(struct sprd_isp *isp, int ctx_id, int node_idx)
 
 	ctx->streaming &= ~BIT(node_idx);
 
-	/* Only stop the ISP if no other context is streaming. */
+	/*
+	 * One queue alone cannot run. Waiting for the peer STREAMOFF
+	 * deadlocks a single caller when a frame never completes.
+	 */
 	for (i = 0; i < SPRD_ISP_NUM_CONTEXTS; i++) {
-		if (isp->context[i].streaming)
+		if (sprd_isp_paired(&isp->context[i]))
 			goto out;
 	}
 
+	if (isp->needs_init)
+		goto out;
 	isp->hw->stop(isp);
+	isp->needs_init = true;
 
 	/* Return remaining buffers that were being processed. */
 	for (i = 0; i < SPRD_ISP_NUM_CONTEXTS; i++) {
 		ctx = &isp->context[i];
+		ctx->running = false;
 
 		sprd_isp_video_cancel(&ctx->input);
 		sprd_isp_video_cancel(&ctx->output);
@@ -423,6 +451,7 @@ static int sprd_isp_runtime_resume(struct device *dev)
 	}
 
 	isp->hw->init_regs(isp);
+	isp->needs_init = false;
 
 	return 0;
 }

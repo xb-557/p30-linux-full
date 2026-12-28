@@ -538,7 +538,7 @@ void sc23xx_tx_data_dma(struct sc23xx_dev *sdev, struct sk_buff *skb)
 			dma_unmap_single(dev, dma_addr, skb->len,
 					 DMA_TO_DEVICE);
 			dev_kfree_skb_any(skb);
-			spin_unlock(&sdev->tx_buf_lock);
+			spin_unlock_irq(&sdev->tx_buf_lock);
 			return;
 		}
 		INIT_LIST_HEAD(&buf->listnode);
@@ -693,6 +693,11 @@ void sc23xx_free_txrx_buffers(struct sc23xx_dev *sdev)
 	struct hlist_node *htmp;
 	int bkt;
 
+	/* The last close has stopped the netdev queues and the SIPC worker. */
+	spin_lock_bh(&sdev->tx_queue_lock);
+	INIT_LIST_HEAD(&sdev->tx_queue);
+	spin_unlock_bh(&sdev->tx_queue_lock);
+
 	spin_lock_irq(&sdev->tx_buf_lock);
 	list_for_each_entry_safe(buf, tmp, &sdev->tx_buf_cache, listnode)
 		kfree(buf);
@@ -707,6 +712,7 @@ void sc23xx_free_txrx_buffers(struct sc23xx_dev *sdev)
 	}
 	hash_init(sdev->tx_buf_table);
 	sdev->tx_buf_count = 0;
+	sdev->tx_blocked = false;
 	spin_unlock_irq(&sdev->tx_buf_lock);
 
 	spin_lock_irq(&sdev->rx_buf_lock);

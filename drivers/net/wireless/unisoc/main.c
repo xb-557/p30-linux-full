@@ -575,6 +575,7 @@ void *sc23xx_alloc_device(struct device *dev, size_t size,
 	mutex_init(&sdev->vif_lock);
 	init_srcu_struct(&sdev->vif_srcu);
 	spin_lock_init(&sdev->sta_lock);
+	mutex_init(&sdev->submit_lock);
 	spin_lock_init(&sdev->tx_queue_lock);
 	spin_lock_init(&sdev->tx_buf_lock);
 	spin_lock_init(&sdev->rx_buf_lock);

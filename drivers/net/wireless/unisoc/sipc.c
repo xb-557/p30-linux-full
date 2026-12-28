@@ -57,7 +57,8 @@ static int sc23xx_sipc_tx_task(void *priv)
 	struct sc23xx_dev *sdev = &sipc_priv->sdev;
 	struct sc23xx_tx_addr_list *tx_list;
 	struct sc23xx_rx_addr_free_list *rx_list;
-	unsigned int len;
+	unsigned int len, tx_len = 0;
+	unsigned int generation = 0;
 	bool progressed;
 	int ret;
 
@@ -72,7 +73,7 @@ static int sc23xx_sipc_tx_task(void *priv)
 		goto free_tx_list;
 
 	while (!kthread_should_stop()) {
-		if (!sc23xx_tx_fill_needed(sdev) &&
+		if (!tx_len && !sc23xx_tx_fill_needed(sdev) &&
 		    !sc23xx_rx_fill_needed(sdev)) {
 			mutex_lock(&sdev->pwr_state_lock);
 			if (sdev->pwr_state == SC23XX_PWR_ACTIVE)
@@ -100,6 +101,15 @@ static int sc23xx_sipc_tx_task(void *priv)
 			continue;
 		}
 
+		mutex_lock(&sdev->submit_lock);
+		if (generation != sdev->tx_generation) {
+			generation = sdev->tx_generation;
+			tx_len = 0;
+		}
+		if (!atomic_read(&sdev->open_count)) {
+			mutex_unlock(&sdev->submit_lock);
+			continue;
+		}
 		progressed = false;
 
 		if (!sc23xx_rx_fill_addr_list(sdev, rx_list, &len,
@@ -111,14 +121,28 @@ static int sc23xx_sipc_tx_task(void *priv)
 					  ret);
 		}
 
-		if (!sc23xx_tx_fill_addr_list(sdev, tx_list, &len,
-					      SC23XX_SIPC_MAX_TX_BUF_ADDRS)) {
-			progressed = true;
-			ret = rpmsg_send(sipc_priv->data0, tx_list, len);
-			if (ret)
-				wiphy_err(sdev->wiphy, "data tx failed: %d\n",
-					  ret);
+		/*
+		 * SBLOCK errors precede publication of the ring write pointer.
+		 * Keep the exact batch for retry. It is already off tx_queue
+		 * and cannot receive a firmware completion until published.
+		 */
+		if (!tx_len && sc23xx_tx_fill_needed(sdev) &&
+		    sc23xx_tx_fill_addr_list(sdev, tx_list, &tx_len,
+					     SC23XX_SIPC_MAX_TX_BUF_ADDRS))
+			tx_len = 0;
+		if (tx_len) {
+			ret = rpmsg_send(sipc_priv->data0, tx_list, tx_len);
+			if (!ret) {
+				tx_len = 0;
+				progressed = true;
+			} else {
+				wiphy_err_ratelimited(sdev->wiphy,
+						      "data tx failed: %d, retrying\n", ret);
+			}
 		}
+		mutex_unlock(&sdev->submit_lock);
+		if (tx_len)
+			schedule_timeout_interruptible(msecs_to_jiffies(100));
 
 		if (!progressed && sc23xx_rx_fill_needed(sdev))
 			schedule_timeout_interruptible(msecs_to_jiffies(20));

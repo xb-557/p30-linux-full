@@ -98,6 +98,7 @@ struct sprd_isp {
 	void __iomem *base;
 
 	spinlock_t lock;
+	bool needs_init;
 	struct sprd_isp_ctx context[SPRD_ISP_NUM_CONTEXTS];
 };
 

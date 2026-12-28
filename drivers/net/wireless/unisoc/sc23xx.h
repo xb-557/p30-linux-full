@@ -116,6 +116,9 @@ struct sc23xx_dev {
 	unsigned int tx_buf_count;
 	bool tx_blocked;
 
+	/* Serialize SIPC descriptor publication with the last interface close. */
+	struct mutex submit_lock;
+	unsigned int tx_generation;
 	spinlock_t tx_queue_lock;
 	struct list_head tx_queue;
 	wait_queue_head_t tx_wait;
