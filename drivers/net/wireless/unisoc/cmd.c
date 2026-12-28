@@ -219,19 +219,24 @@ static int sc23xx_cmd_set_ie(struct sc23xx_vif *vif, u8 type,
 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
 }
 
-int sc23xx_cmd_close(struct sc23xx_vif *vif)
+int sc23xx_cmd_close_ctx(struct sc23xx_dev *sdev, u8 idx, u8 mode)
 {
 	struct sc23xx_req_close *req;
 	struct sk_buff *skb;
 
-	skb = sc23xx_cmd_alloc_skb(CMD_CLOSE, sizeof(*req), vif->idx);
+	skb = sc23xx_cmd_alloc_skb(CMD_CLOSE, sizeof(*req), idx);
 	if (!skb)
 		return -ENOMEM;
 
 	req = skb_put(skb, sizeof(*req));
-	req->mode = vif->mode;
+	req->mode = mode;
 
-	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+	return sc23xx_send_cmd_wait(sdev, skb, NULL, 0);
+}
+
+int sc23xx_cmd_close(struct sc23xx_vif *vif)
+{
+	return sc23xx_cmd_close_ctx(vif->sdev, vif->idx, vif->mode);
 }
 
 int sc23xx_cmd_set_power_save(struct sc23xx_vif *vif, bool enabled)

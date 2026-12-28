@@ -119,6 +119,8 @@ struct sc23xx_dev {
 	/* Serialize SIPC descriptor publication with the last interface close. */
 	struct mutex submit_lock;
 	unsigned int tx_generation;
+	/* An unacknowledged CLOSE may still own DMA mappings. */
+	u8 pending_close[SC23XX_VIF_NUM];
 	spinlock_t tx_queue_lock;
 	struct list_head tx_queue;
 	wait_queue_head_t tx_wait;
@@ -162,7 +164,7 @@ bool sc23xx_rx_fill_needed(struct sc23xx_dev *sdev);
 
 static inline bool sc23xx_tx_fill_needed(struct sc23xx_dev *sdev)
 {
-	return !list_empty(&sdev->tx_queue);
+	return atomic_read(&sdev->open_count) > 0 && !list_empty(&sdev->tx_queue);
 }
 
 static inline int sc23xx_tx_cmd(struct sc23xx_dev *sdev, struct sk_buff *skb)

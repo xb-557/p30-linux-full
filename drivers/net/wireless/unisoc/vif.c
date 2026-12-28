@@ -55,10 +55,44 @@ static const char *sc23xx_vif_idx_to_string(u8 idx)
 	return "unknown type";
 }
 
+/* ndo_stop cannot report a failed firmware CLOSE to the networking core.
+ * Keep the old context ID and mode even if the netdev is deleted. Never
+ * publish a new generation before the last owner has released the rings.
+ */
+static int sc23xx_finish_close(struct sc23xx_dev *sdev)
+{
+	bool recovered = false;
+	int i, ret = 0;
+
+	mutex_lock(&sdev->submit_lock);
+	for (i = 0; i < SC23XX_VIF_NUM; i++) {
+		if (!sdev->pending_close[i])
+			continue;
+
+		ret = sc23xx_cmd_close_ctx(sdev, i, sdev->pending_close[i]);
+		if (ret)
+			goto out;
+
+		sdev->pending_close[i] = 0;
+		recovered = true;
+	}
+	if (recovered && !atomic_read(&sdev->open_count))
+		sc23xx_free_txrx_buffers(sdev);
+out:
+	mutex_unlock(&sdev->submit_lock);
+	return ret;
+}
+
+static int sc23xx_close(struct net_device *ndev);
+
 static int sc23xx_open(struct net_device *ndev)
 {
 	struct sc23xx_vif *vif = netdev_priv(ndev);
 	int ret;
+
+	ret = sc23xx_finish_close(vif->sdev);
+	if (ret)
+		return ret;
 
 	/* Restore the original carrier state when switching back to STA. */
 	vif->ap_igtk = 0;
@@ -85,6 +119,8 @@ static int sc23xx_open(struct net_device *ndev)
 	if (ret) {
 		wiphy_err(vif->sdev->wiphy,
 			  "failed to send initial regdomain to firmware\n");
+		netif_stop_queue(ndev);
+		sc23xx_close(ndev);
 		return ret;
 	}
 
@@ -103,13 +139,19 @@ static int sc23xx_close(struct net_device *ndev)
 	cancel_work_sync(&vif->mc_work);
 	mutex_lock(&vif->sdev->submit_lock);
 	ret = sc23xx_cmd_close(vif);
-	if (ret)
-		netdev_warn(ndev, "firmware close failed: %d\n", ret);
+	if (ret) {
+		vif->sdev->pending_close[vif->idx] = vif->mode;
+		netdev_warn(ndev, "CLOSE ctx=%u failed: %d, retaining DMA (tx=%u rx=%d)\n",
+			    vif->idx, ret, READ_ONCE(vif->sdev->tx_buf_count),
+			    atomic_read(&vif->sdev->rx_buf_count));
+	}
 
 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
 	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
 		vif->sdev->tx_generation++;
-		sc23xx_free_txrx_buffers(vif->sdev);
+		if (!memchr_inv(vif->sdev->pending_close, 0,
+				sizeof(vif->sdev->pending_close)))
+			sc23xx_free_txrx_buffers(vif->sdev);
 	}
 	mutex_unlock(&vif->sdev->submit_lock);
 

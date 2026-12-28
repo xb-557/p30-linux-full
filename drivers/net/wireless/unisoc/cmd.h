@@ -13,6 +13,7 @@ int sc23xx_stop_ap(struct wiphy *, struct net_device *, unsigned int);
 int sc23xx_change_beacon(struct wiphy *, struct net_device *, struct cfg80211_ap_update *);
 int sc23xx_del_station(struct wiphy *, struct wireless_dev *, struct station_del_parameters *);
 int sc23xx_cmd_open(struct sc23xx_vif *vif, const u8 *mac_addr);
+int sc23xx_cmd_close_ctx(struct sc23xx_dev *sdev, u8 idx, u8 mode);
 int sc23xx_cmd_close(struct sc23xx_vif *vif);
 int sc23xx_cmd_set_power_save(struct sc23xx_vif *vif, bool enabled);
 int sc23xx_cmd_set_suspend(struct sc23xx_vif *vif, bool suspend);

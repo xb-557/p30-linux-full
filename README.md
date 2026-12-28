@@ -3,7 +3,9 @@
 Complete Linux 7.1.0-rc1 kernel source based on `ums9230-mainline`, with the Teclast P30 (P5Y6 / Unisoc UMS9230 / T606) board support applied.
 
 - Base tree: `ums9230-mainline` Linux 7.1.0-rc1 (Codeberg `ums9230-mainline/linux`, branch `ums9230`)
-- Includes 70 P30 patches through reference build `337eed713`. Patches 62 and 63 work together to preserve battery state across warm boots. Patch 64 drains pending vblank waits before display shutdown. Patch 65 retries unpublished SC23xx TX batches. Patch 66 restores ISP state on rapid stream restarts.
+- Includes 71 P30 patches through reference build `276eac491`. Patches 62 and 63 work together to preserve battery state across warm boots. Patch 64 drains pending vblank waits before display shutdown. Patch 65 retries unpublished SC23xx TX batches. Patch 66 restores ISP state on rapid stream restarts.
+
+Patch 71 retains DMA buffers after an unconfirmed interface close and retries the close before reopening. It does not address all radio packet loss.
 
 Patches 67–70 close network interfaces before unregistering the radio,
 preserve SBLOCK pool credits, retry unpublished RX/TX descriptors and defer
@@ -36,7 +38,7 @@ The board DTS is `arch/arm64/boot/dts/sprd/ums9230-teclast-p30.dts`; the hand-of
 
 ## Repository layout
 
-- `patches/` in the sibling `p30-linux-build` repository contains the same 70 patches with `PATCHES.md` and `base.rev`
+- `patches/` in the sibling `p30-linux-build` repository contains the same 71 patches with `PATCHES.md` and `base.rev`
 - Board support files: DTS, `arch/arm64/configs/p30.config`, build hooks, drivers (display/P5Y6, VSP IP20, Trusts, Wi-Fi SC23xx, audio, charger, camera, etc.)
 
 Flash only `boot_b` (`boot_a`, `vbmeta*`, `super` and firmware partitions must never be written). See the `p30-mainline` repository for flashing and device-layer recipes.
