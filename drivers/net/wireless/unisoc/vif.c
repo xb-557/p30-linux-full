@@ -206,8 +206,15 @@ static netdev_tx_t sc23xx_start_xmit(struct sk_buff *skb, struct net_device *nde
 {
 	struct sc23xx_vif *vif = netdev_priv(ndev);
 
-	if (READ_ONCE(vif->state) != SC23XX_STATE_CONNECTED) {
-		dev_kfree_skb(skb);
+	/* Both the command path and the single DMA mapping need a
+	 * contiguous frame. No hardware checksum feature is advertised.
+	 */
+	if (READ_ONCE(vif->state) != SC23XX_STATE_CONNECTED ||
+	    skb->len < ETH_HLEN || skb_linearize(skb) ||
+	    skb_cow_head(skb, ndev->needed_headroom) ||
+	    (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))) {
+		ndev->stats.tx_dropped++;
+		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
 

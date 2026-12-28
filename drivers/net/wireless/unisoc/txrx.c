@@ -419,19 +419,7 @@ bool sc23xx_tx_special_data(struct sc23xx_vif *vif, struct sk_buff *skb)
 	if (!sc23xx_is_special_data(skb, &tx_flags))
 		return false;
 
-	if (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))
-		return false;
-
-	if (skb_queue_len(&sdev->special_tx_q) >= 128)
-		return false;
-
-	if (skb_linearize(skb))
-		return false;
-
-	if (skb->len < ETH_HLEN || skb->len > 1600)
-		return false;
-
-	if (skb_cow_head(skb, sizeof(*hdr) + pad))
+	if (skb_queue_len(&sdev->special_tx_q) >= 128 || skb->len > 1600)
 		return false;
 
 	memcpy(dest, skb->data, ETH_ALEN);
@@ -485,21 +473,6 @@ void sc23xx_tx_prepare(struct sc23xx_vif *vif, struct sk_buff *skb)
 	u16 tx_len = skb->len;
 	u8 tx_flags = 0;
 
-	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		u8 protocol = 0;
-
-		if (skb->protocol == htons(ETH_P_IPV6))
-			protocol = ipv6_hdr(skb)->nexthdr;
-		else if (skb->protocol == htons(ETH_P_IP))
-			protocol = ip_hdr(skb)->protocol;
-
-		if (protocol == IPPROTO_TCP)
-			tx_flags |= SC23XX_TX_CHECKSUM_OFFLOAD |
-				    SC23XX_TX_CHECKSUM_TCP;
-		else if (protocol == IPPROTO_UDP)
-			tx_flags |= SC23XX_TX_CHECKSUM_OFFLOAD;
-	}
-
 	hdr = skb_push(skb, sizeof(*hdr));
 	memset(hdr, 0, sizeof(*hdr));
 
@@ -511,8 +484,7 @@ void sc23xx_tx_prepare(struct sc23xx_vif *vif, struct sk_buff *skb)
 	put_unaligned_le16(tx_len, &hdr->pkt_len);
 	hdr->offset = sizeof(*hdr);
 	hdr->tx_flags = tx_flags;
-	put_unaligned_le16(skb->transport_header - skb->mac_header,
-			   &hdr->tcp_udp_header_offset);
+	/* tcp_udp_header_offset must stay zero without checksum offload. */
 
 	hdr->sta_lut_index = sc23xx_find_sta_lut_index(vif, ethhdr->h_dest, true);
 }
@@ -524,10 +496,8 @@ void sc23xx_tx_data_dma(struct sc23xx_dev *sdev, struct sk_buff *skb)
 	struct sc23xx_buf *buf;
 	dma_addr_t dma_addr;
 
-	if (WARN_ON(!skb_push(skb, sizeof(struct sc23xx_addr)))) {
-		dev_kfree_skb_any(skb);
-		return;
-	}
+	memset(skb_push(skb, sizeof(struct sc23xx_addr)), 0,
+	       sizeof(struct sc23xx_addr));
 
 	dma_addr = dma_map_single(dev, skb->data, skb->len,
 				  DMA_TO_DEVICE);
