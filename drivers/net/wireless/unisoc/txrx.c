@@ -19,6 +19,10 @@
  * increasing them is guaranteed to have the desired effect.
  */
 
+static bool p30_no_agg;
+module_param(p30_no_agg, bool, 0600);
+MODULE_PARM_DESC(p30_no_agg, "Request unaggregated P30 station data for coexistence tests");
+
 static unsigned int max_tx_buf_param = 200;
 
 module_param_named(max_tx_buf, max_tx_buf_param, uint, 0600);
@@ -501,6 +505,9 @@ void sc23xx_tx_prepare(struct sc23xx_vif *vif, struct sk_buff *skb)
 
 	hdr->common.type = SC23XX_HDR_TYPE_DATA;
 	hdr->common.ctx_id = vif->idx;
+	if (READ_ONCE(p30_no_agg) && vif->mode == SC23XX_MODE_STATION &&
+	    of_machine_is_compatible("teclast,p30"))
+		tx_flags |= SC23XX_TX_NO_AGGREGATION;
 	put_unaligned_le16(tx_len, &hdr->pkt_len);
 	hdr->offset = sizeof(*hdr);
 	hdr->tx_flags = tx_flags;

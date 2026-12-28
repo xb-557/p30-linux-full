@@ -102,7 +102,8 @@ static int sc23xx_cmd_handle_error(struct sc23xx_dev *sdev,
 		break;
 	}
 
-	wiphy_warn(sdev->wiphy, "command %d status: %s\n", hdr->cmd, err);
+	wiphy_warn(sdev->wiphy, "command %d status: %s (%d)\n",
+		   hdr->cmd, err, hdr->status);
 
 	return ret;
 }
@@ -1414,9 +1415,15 @@ static void sc23xx_handle_sta_lut_index(struct sc23xx_dev *sdev, struct sk_buff 
 		cancel_delayed_work(&sta->tx_ba_setup);
 }
 
+static bool p30_tx_guard = true;
+module_param(p30_tx_guard, bool, 0600);
+MODULE_PARM_DESC(p30_tx_guard, "Defer P30 firmware sleep while TX buffers are outstanding");
+
 static void sc23xx_handle_fw_pwr_down(struct sc23xx_vif *vif)
 {
+	struct sc23xx_dev *sdev = vif->sdev;
 	struct sk_buff *skb;
+	bool allow;
 	int ret;
 
 	skb = sc23xx_cmd_alloc_skb(CMD_POWER_SAVE, 2, vif->idx);
@@ -1425,24 +1432,25 @@ static void sc23xx_handle_fw_pwr_down(struct sc23xx_vif *vif)
 
 	skb_put_u8(skb, SC23XX_POWER_SAVE_FW_PWR_DOWN_ACK);
 
-	mutex_lock(&vif->sdev->pwr_state_lock);
-
-	if (vif->sdev->pwr_state != SC23XX_PWR_ACTIVE) {
-		skb_put_u8(skb, 1);
-		wiphy_dbg(vif->sdev->wiphy, "firmware suspending\n");
-	} else {
-		skb_put_u8(skb, 0);
-		wiphy_dbg(vif->sdev->wiphy, "not ready to suspend\n");
+	mutex_lock(&sdev->pwr_state_lock);
+	allow = sdev->pwr_state != SC23XX_PWR_ACTIVE;
+	/* The SIPC worker is idle once descriptors have been posted.
+	 * That does not mean the radio has completed the transmissions.
+	 */
+	if (allow && READ_ONCE(p30_tx_guard) && of_machine_is_compatible("teclast,p30")) {
+		spin_lock_irq(&sdev->tx_buf_lock);
+		allow = !sdev->tx_buf_count;
+		spin_unlock_irq(&sdev->tx_buf_lock);
 	}
 
-	ret = sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+	skb_put_u8(skb, allow);
+	ret = sc23xx_send_cmd_wait(sdev, skb, NULL, 0);
 	if (ret)
 		netdev_err(vif->wdev.netdev, "failed to send pwr down ack\n");
+	else if (allow && sdev->pwr_state == SC23XX_PWR_HOST_IDLE)
+		sdev->pwr_state = SC23XX_PWR_SUSPENDED;
 
-	if (!ret && vif->sdev->pwr_state == SC23XX_PWR_HOST_IDLE)
-		vif->sdev->pwr_state = SC23XX_PWR_SUSPENDED;
-
-	mutex_unlock(&vif->sdev->pwr_state_lock);
+	mutex_unlock(&sdev->pwr_state_lock);
 }
 
 // SPDX-License-Identifier: GPL-2.0-only

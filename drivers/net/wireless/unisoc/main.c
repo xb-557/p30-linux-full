@@ -764,6 +764,10 @@ void sc23xx_unregister_device(struct sc23xx_dev *sdev)
 	unregister_inetaddr_notifier(&sdev->inetaddr_nb);
 
 	rtnl_lock();
+	/* NETDEV_GOING_DOWN takes the wiphy mutex in cfg80211_leave().
+	 * Close running interfaces under RTNL before unregistering them.
+	 */
+	cfg80211_shutdown_all_interfaces(sdev->wiphy);
 	wiphy_lock(sdev->wiphy);
 	for (i = 0; i < SC23XX_VIF_NUM; i++) {
 		mutex_lock(&sdev->vif_lock);

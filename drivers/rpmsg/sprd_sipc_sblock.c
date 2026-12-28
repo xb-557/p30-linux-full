@@ -139,8 +139,6 @@ static int __sipc_sblock_send(struct sipc_sblock *sblock, const void *data,
 		   sizeof(struct sblock_blk_header);
 	blk_addr = readl(&pool_blk->addr);
 
-	writel(pool_i + 1, pool_rdptr);
-
 	ring_i = readl(ring_wrptr);
 	if ((ring_i - readl(ring_rdptr)) >= sblock->tx_blk_count) {
 		dev_err(channel->parent, "channel %d: block available but ring is full\n",
@@ -148,6 +146,9 @@ static int __sipc_sblock_send(struct sipc_sblock *sblock, const void *data,
 		ret = -EIO;
 		goto out;
 	}
+
+	/* A failed submission must leave the pool entry available. */
+	writel(pool_i + 1, pool_rdptr);
 
 	blk = sblock->tx_ring_virt +
 	      (ring_i % sblock->tx_blk_count) *
