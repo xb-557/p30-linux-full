@@ -478,6 +478,26 @@ void sc23xx_special_tx_work(struct work_struct *work)
 			wiphy_warn_ratelimited(sdev->wiphy,
 					       "special CMD_TX_DATA failed: %d\n", ret);
 		dev_kfree_skb(skb);
+		if ((ret == -ETIMEDOUT || ret == -ENOBUFS) &&
+		    of_machine_is_compatible("teclast,p30")) {
+			/* Disconnect and key installation flush this worker.
+			 * Drop only unsent packets for the timed-out context;
+			 * never touch published DMA or other interfaces.
+			 */
+			struct sk_buff_head stale;
+			struct sk_buff *tmp;
+
+			__skb_queue_head_init(&stale);
+			spin_lock_bh(&sdev->special_tx_q.lock);
+			skb_queue_walk_safe(&sdev->special_tx_q, skb, tmp) {
+				if (skb->cb[0] == ctx_id) {
+					__skb_unlink(skb, &sdev->special_tx_q);
+					__skb_queue_tail(&stale, skb);
+				}
+			}
+			spin_unlock_bh(&sdev->special_tx_q.lock);
+			__skb_queue_purge(&stale);
+		}
 	}
 }
 

@@ -116,6 +116,7 @@ static int sc23xx_send_cmd_wait(struct sc23xx_dev *sdev, struct sk_buff *skb,
 				struct sk_buff **ret_skb, size_t min_rsp_len)
 {
 	struct sc23xx_cmd_hdr *hdr, *rhdr;
+	unsigned long deadline;
 	struct sk_buff *rskb;
 	int ret;
 
@@ -144,11 +145,17 @@ static int sc23xx_send_cmd_wait(struct sc23xx_dev *sdev, struct sk_buff *skb,
 	if (ret)
 		goto out;
 
+	deadline = jiffies + msecs_to_jiffies(SC23XX_CMD_TIMEOUT);
 retry_dequeue:
-	wait_event_timeout(sdev->rsp_wait, !skb_queue_empty(&sdev->rsp_q),
-			   msecs_to_jiffies(SC23XX_CMD_TIMEOUT));
+	/* Late replies must not restart the timeout for this command. */
+	{
+		long left = deadline - jiffies;
 
-	rskb = skb_dequeue(&sdev->rsp_q);
+		if (left > 0)
+			wait_event_timeout(sdev->rsp_wait, !skb_queue_empty(&sdev->rsp_q),
+					   left);
+		rskb = left > 0 ? skb_dequeue(&sdev->rsp_q) : NULL;
+	}
 	if (!rskb) {
 		wiphy_warn(sdev->wiphy, "command %d timeout\n", hdr->cmd);
 		ret = -ETIMEDOUT;
@@ -157,6 +164,10 @@ retry_dequeue:
 
 	/* Check that the response is correct and for the right command */
 	rhdr = (void *)rskb->data;
+	if (rskb->len < sizeof(*rhdr)) {
+		dev_kfree_skb(rskb);
+		goto retry_dequeue;
+	}
 	if (rskb->len < (sizeof(*rhdr) + min_rsp_len) ||
 	    rskb->len < le16_to_cpu(rhdr->len) || rhdr->cmd != hdr->cmd ||
 	    rhdr->timestamp != hdr->timestamp) {
@@ -1462,15 +1473,21 @@ static void sc23xx_handle_fw_pwr_down(struct sc23xx_vif *vif)
 	 */
 	if (allow && READ_ONCE(p30_tx_guard) && of_machine_is_compatible("teclast,p30")) {
 		spin_lock_irq(&sdev->tx_buf_lock);
-		allow = !sdev->tx_buf_count;
+		allow = !sdev->tx_buf_count && skb_queue_empty(&sdev->special_tx_q);
 		spin_unlock_irq(&sdev->tx_buf_lock);
 	}
 
 	skb_put_u8(skb, allow);
 	ret = sc23xx_send_cmd_wait(sdev, skb, NULL, 0);
 	if (ret)
-		netdev_err(vif->wdev.netdev, "failed to send pwr down ack\n");
-	else if (allow && sdev->pwr_state == SC23XX_PWR_HOST_IDLE)
+		netdev_err(vif->wdev.netdev, "pwr down ack (allow=%d) failed: %d\n",
+			   allow, ret);
+
+	/* An ACK may have reached the radio even if its reply was lost.
+	 * Require a wake handshake before publishing more DMA descriptors.
+	 */
+	if (allow && sdev->pwr_state == SC23XX_PWR_HOST_IDLE &&
+	    (!ret || (ret == -ETIMEDOUT && of_machine_is_compatible("teclast,p30"))))
 		sdev->pwr_state = SC23XX_PWR_SUSPENDED;
 
 	mutex_unlock(&sdev->pwr_state_lock);

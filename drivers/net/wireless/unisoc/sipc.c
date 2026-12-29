@@ -3,6 +3,8 @@
  * Copyright (C) 2025 Otto Pflüger
  */
 
+#include <linux/delay.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/rpmsg.h>
 
@@ -42,8 +44,25 @@ static int sc23xx_sipc_callback(struct rpmsg_device *rpdev, void *buf,
 static int sc23xx_sipc_tx_cmd(struct sc23xx_dev *sdev, struct sk_buff *skb)
 {
 	struct sc23xx_sipc *sipc_priv = container_of(sdev, struct sc23xx_sipc, sdev);
+	unsigned long deadline;
+	int ret;
 
-	return rpmsg_send(sipc_priv->cmd, skb->data, skb->len);
+	/* Keep the original channel initialization wait. Once open, do not
+	 * hold cmd_lock for a full SBLOCK credit timeout on a dead radio.
+	 * Only -EAGAIN guarantees that no ring entry has been published.
+	 */
+	if (!atomic_read(&sdev->open_count) || !of_machine_is_compatible("teclast,p30"))
+		return rpmsg_send(sipc_priv->cmd, skb->data, skb->len);
+
+	deadline = jiffies + msecs_to_jiffies(500);
+	do {
+		ret = rpmsg_trysend(sipc_priv->cmd, skb->data, skb->len);
+		if (ret != -EAGAIN)
+			return ret;
+		usleep_range(2000, 4000);
+	} while (time_before(jiffies, deadline));
+
+	return -ENOBUFS;
 }
 
 static const struct sc23xx_bus_ops sc23xx_sipc_ops = {
