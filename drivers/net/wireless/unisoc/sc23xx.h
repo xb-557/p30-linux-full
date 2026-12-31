@@ -74,6 +74,8 @@ struct sc23xx_sta {
 	bool valid;
 	bool ht_enabled;
 	u8 addba_retries;
+	bool defer_tx_ba;
+	u8 ba_warmup;
 	unsigned long ba_retry_after;
 	u8 ctx_id;
 	u8 addr[ETH_ALEN];

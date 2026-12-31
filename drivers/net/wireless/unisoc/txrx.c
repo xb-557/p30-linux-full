@@ -306,14 +306,6 @@ static u8 sc23xx_find_sta_lut_index(struct sc23xx_vif *vif, const u8 *dest,
 		if (!sta->valid || sta->ctx_id != vif->idx)
 			continue;
 
-		if (trigger_ba && vif->mode == SC23XX_MODE_STATION &&
-		    sta->ht_enabled && sta->ba_retry_after &&
-		    time_after_eq(jiffies, sta->ba_retry_after)) {
-			sta->ba_retry_after = 0;
-			sta->addba_retries = 3;
-			queue_delayed_work(vif->sdev->evt_wq, &sta->tx_ba_setup, 0);
-		}
-
 		/* use first entry as fallback in STA mode */
 		if (vif->mode != SC23XX_MODE_AP && !lut_idx)
 			lut_idx = i;
@@ -321,6 +313,22 @@ static u8 sc23xx_find_sta_lut_index(struct sc23xx_vif *vif, const u8 *dest,
 		if (!memcmp(sta->addr, dest, ETH_ALEN)) {
 			lut_idx = i;
 			break;
+		}
+	}
+	/* Count only ordinary data for the selected peer. On P30 the
+	 * firmware needs traffic before the first TID 0 ADDBA request.
+	 */
+	if (lut_idx && trigger_ba && vif->mode == SC23XX_MODE_STATION) {
+		struct sc23xx_sta *sta = &vif->sdev->sta[lut_idx - SC23XX_STA_IDX_MIN];
+		bool start = false;
+
+		if (sta->ht_enabled && sta->ba_warmup)
+			start = !--sta->ba_warmup;
+		if (sta->ht_enabled && !sta->ba_warmup && (start || sta->ba_retry_after) &&
+		    (!sta->ba_retry_after || time_after_eq(jiffies, sta->ba_retry_after))) {
+			sta->ba_retry_after = 0;
+			sta->addba_retries = 3;
+			queue_delayed_work(vif->sdev->evt_wq, &sta->tx_ba_setup, 0);
 		}
 	}
 	spin_unlock_irqrestore(&vif->sdev->sta_lock, flags);

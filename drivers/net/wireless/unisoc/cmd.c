@@ -864,7 +864,7 @@ void sc23xx_cmd_tx_addba_req(struct work_struct *work)
 	u16 capab;
 	int ret;
 
-	if (!sta->valid || !sta->ht_enabled || !sta->addba_retries)
+	if (!sta->valid || !sta->ht_enabled || !sta->addba_retries || sta->ba_warmup)
 		return;
 
 	skb = sc23xx_cmd_alloc_skb(CMD_ADDBA_REQ, sizeof(*req), sta->ctx_id);
@@ -894,7 +894,7 @@ void sc23xx_cmd_tx_addba_req(struct work_struct *work)
 			   sta_lut_idx, sta->addba_retries);
 		if (sta->addba_retries)
 			queue_delayed_work(sdev->evt_wq, &sta->tx_ba_setup,
-					   msecs_to_jiffies(2000));
+					   msecs_to_jiffies(sta->defer_tx_ba ? 3000 : 2000));
 		else {
 			spin_lock_irq(&sdev->sta_lock);
 			sta->ba_retry_after = (jiffies + 30 * HZ) ?: 1;
@@ -1371,10 +1371,10 @@ static void sc23xx_handle_ba_mgmt(struct sc23xx_dev *sdev, struct sk_buff *skb)
 			  hdr->sta_lut_index);
 		sta = &sdev->sta[hdr->sta_lut_index - SC23XX_STA_IDX_MIN];
 		spin_lock_irq(&sdev->sta_lock);
-		sta->ba_retry_after = 0;
+		sta->ba_retry_after = sta->defer_tx_ba ? (jiffies + 3 * HZ) ?: 1 : 0;
 		sta->addba_retries = 3;
 		spin_unlock_irq(&sdev->sta_lock);
-		if (sta->ht_enabled)
+		if (sta->ht_enabled && !sta->defer_tx_ba)
 			queue_delayed_work(sdev->evt_wq, &sta->tx_ba_setup,
 					   msecs_to_jiffies(1000));
 		break;
@@ -1406,6 +1406,7 @@ static void sc23xx_handle_sta_lut_index(struct sc23xx_dev *sdev, struct sk_buff 
 {
 	struct sc23xx_evt_sta_lut_ind *hdr;
 	struct sc23xx_sta *sta;
+	bool defer = false;
 
 	hdr = skb_pull_data(skb, sizeof(*hdr));
 	if (!hdr) {
@@ -1427,7 +1428,20 @@ static void sc23xx_handle_sta_lut_index(struct sc23xx_dev *sdev, struct sk_buff 
 	    hdr->action != SC23XX_UPD_LUT_IDX)
 		sc23xx_rx_reorder_flush_sta(sdev, sta);
 
+	if (of_machine_is_compatible("teclast,p30") && hdr->ctx_id < SC23XX_VIF_NUM) {
+		struct sc23xx_vif *vif;
+		int idx;
+
+		idx = srcu_read_lock(&sdev->vif_srcu);
+		vif = srcu_dereference(sdev->vif[hdr->ctx_id], &sdev->vif_srcu);
+		defer = vif && vif->mode == SC23XX_MODE_STATION;
+		srcu_read_unlock(&sdev->vif_srcu, idx);
+	}
+
+	cancel_delayed_work(&sta->tx_ba_setup);
 	spin_lock_irq(&sdev->sta_lock);
+	sta->defer_tx_ba = defer;
+	sta->ba_warmup = defer ? 10 : 0;
 	if (hdr->action == SC23XX_ADD_LUT_IDX ||
 	    hdr->action == SC23XX_UPD_LUT_IDX) {
 		sta->ba_retry_after = 0;
@@ -1443,10 +1457,8 @@ static void sc23xx_handle_sta_lut_index(struct sc23xx_dev *sdev, struct sk_buff 
 	}
 	spin_unlock_irq(&sdev->sta_lock);
 
-	if (sta->ht_enabled)
+	if (sta->ht_enabled && !defer)
 		queue_delayed_work(sdev->evt_wq, &sta->tx_ba_setup, 0);
-	else
-		cancel_delayed_work(&sta->tx_ba_setup);
 }
 
 static bool p30_tx_guard = true;
